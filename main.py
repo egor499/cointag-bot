@@ -1628,7 +1628,7 @@ async def handle_admin_callbacks(callback: CallbackQuery, bot: Bot):
             f"• Пользователей в базе: <b>{total_u}</b>\n"
             f"• Удалено сообщений: <b>{del_cnt}</b>\n"
             f"• Обновлено / отправлен /start: <b>{refreshed_cnt}</b>\n"
-            f"• Промокоды и токены: <b>не затронуты</b>",
+            f"• Балансы, статы, премиум и промокоды: <b>не затронуты</b>",
             reply_markup=admin_panel_kb(),
             parse_mode="HTML",
         )
