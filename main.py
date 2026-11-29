@@ -21,6 +21,7 @@ from aiogram.types import (
     WebAppInfo,
     LabeledPrice,
     PreCheckoutQuery,
+    MenuButtonWebApp,
 )
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
@@ -130,6 +131,7 @@ def build_shop_webapp_url(
     bot_username: str = "LarplBot",
     source_tag: str = "app",
     target_tab: str | None = None,
+    cache_rev: str | None = None,
 ) -> str:
     uid = int(user["user_id"])
     admin_flag = 1 if is_admin(uid) else 0
@@ -137,6 +139,7 @@ def build_shop_webapp_url(
     spins = ADMIN_INFINITE_COUNT if admin_flag else max(0, int(user.get("fortune_spins") or 0))
     cases = ADMIN_INFINITE_COUNT if admin_flag else max(0, int(user.get("case_opens") or 0))
     coins = max(0, int(user.get("coins") or 0))
+    rev_val = cache_rev or APP_BUILD_REV
 
     normalized_tab = (target_tab or "").strip().lower()
     if normalized_tab in ("cases", "case", "wheel", "fortune"):
@@ -152,7 +155,7 @@ def build_shop_webapp_url(
         "cases": cases,
         "bot": bot_username,
         "src": source_tag,
-        "rev": APP_BUILD_REV,
+        "rev": rev_val,
         "v": int(time.time()),
         "items": json.dumps(
             [
@@ -182,7 +185,7 @@ def build_shop_webapp_url(
     return url
 
 
-def build_promo_messages(user: dict, bot_username: str) -> list[tuple[str, InlineKeyboardMarkup]]:
+def build_promo_messages(user: dict, bot_username: str, cache_rev: str | None = None) -> list[tuple[str, InlineKeyboardMarkup]]:
     return [
         (
             "🎁 <b>Выбирай, какой подарок хочешь 👇</b>\n\n"
@@ -197,7 +200,9 @@ def build_promo_messages(user: dict, bot_username: str) -> list[tuple[str, Inlin
                         make_btn(
                             "💎 Выбрать подарок",
                             style="primary",
-                            web_app=WebAppInfo(url=build_shop_webapp_url(user, bot_username, "promo_1", "shop")),
+                            web_app=WebAppInfo(
+                                url=build_shop_webapp_url(user, bot_username, "promo_1", "shop", cache_rev=cache_rev)
+                            ),
                         )
                     ]
                 ]
@@ -211,7 +216,9 @@ def build_promo_messages(user: dict, bot_username: str) -> list[tuple[str, Inlin
                         make_btn(
                             "🎁 Забрать",
                             style="success",
-                            web_app=WebAppInfo(url=build_shop_webapp_url(user, bot_username, "promo_2", "shop")),
+                            web_app=WebAppInfo(
+                                url=build_shop_webapp_url(user, bot_username, "promo_2", "shop", cache_rev=cache_rev)
+                            ),
                         )
                     ]
                 ]
@@ -225,7 +232,9 @@ def build_promo_messages(user: dict, bot_username: str) -> list[tuple[str, Inlin
                         make_btn(
                             "🎁 Забрать подарки",
                             style="danger",
-                            web_app=WebAppInfo(url=build_shop_webapp_url(user, bot_username, "promo_3", "shop")),
+                            web_app=WebAppInfo(
+                                url=build_shop_webapp_url(user, bot_username, "promo_3", "shop", cache_rev=cache_rev)
+                            ),
                         )
                     ]
                 ]
@@ -239,7 +248,9 @@ def build_promo_messages(user: dict, bot_username: str) -> list[tuple[str, Inlin
                         make_btn(
                             "🎁 Успеть забрать",
                             style="primary",
-                            web_app=WebAppInfo(url=build_shop_webapp_url(user, bot_username, "promo_4", "shop")),
+                            web_app=WebAppInfo(
+                                url=build_shop_webapp_url(user, bot_username, "promo_4", "shop", cache_rev=cache_rev)
+                            ),
                         )
                     ]
                 ]
@@ -302,6 +313,27 @@ async def init_db():
             )
             """
         )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                user_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                PRIMARY KEY (user_id, message_id)
+            )
+            """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS app_meta (
+                meta_key TEXT PRIMARY KEY,
+                meta_val TEXT NOT NULL
+            )
+            """
+        )
+        await db.execute(
+            "INSERT OR IGNORE INTO app_meta (meta_key, meta_val) VALUES ('cache_rev', ?)",
+            (APP_BUILD_REV,),
+        )
         cursor = await db.execute("PRAGMA table_info(users)")
         cols = {row[1] for row in await cursor.fetchall()}
         if "fortune_spins" not in cols:
@@ -311,6 +343,81 @@ async def init_db():
         if "welcome_spin_claimed" not in cols:
             await db.execute("ALTER TABLE users ADD COLUMN welcome_spin_claimed INTEGER DEFAULT 0")
         await db.commit()
+
+
+async def get_cache_rev() -> str:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT meta_val FROM app_meta WHERE meta_key = 'cache_rev'")
+        row = await cur.fetchone()
+        if row and row[0]:
+            return str(row[0])
+    return APP_BUILD_REV
+
+
+async def bump_cache_rev() -> str:
+    new_rev = f"{APP_BUILD_REV}_r{int(time.time())}"
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            INSERT INTO app_meta (meta_key, meta_val) VALUES ('cache_rev', ?)
+            ON CONFLICT(meta_key) DO UPDATE SET meta_val = excluded.meta_val
+            """,
+            (new_rev,),
+        )
+        await db.commit()
+    return new_rev
+
+
+async def track_message(user_id: int, message_id: int | None):
+    if not user_id or not message_id:
+        return
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT OR IGNORE INTO chat_messages (user_id, message_id) VALUES (?, ?)",
+            (int(user_id), int(message_id)),
+        )
+        await db.execute(
+            """
+            DELETE FROM chat_messages
+            WHERE user_id = ?
+              AND message_id NOT IN (
+                  SELECT message_id FROM chat_messages
+                  WHERE user_id = ?
+                  ORDER BY message_id DESC
+                  LIMIT 250
+              )
+            """,
+            (int(user_id), int(user_id)),
+        )
+        await db.commit()
+
+
+async def get_tracked_messages(user_id: int) -> list[int]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "SELECT message_id FROM chat_messages WHERE user_id = ? ORDER BY message_id DESC",
+            (int(user_id),),
+        )
+        rows = await cur.fetchall()
+        return [int(r[0]) for r in rows]
+
+
+async def clear_tracked_messages(user_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM chat_messages WHERE user_id = ?", (int(user_id),))
+        await db.commit()
+
+
+async def sync_user_menu_button(bot: Bot, user: dict, bot_username: str, cache_rev: str | None = None):
+    uid = int(user["user_id"])
+    url = build_shop_webapp_url(user, bot_username, "menu_button", cache_rev=cache_rev)
+    try:
+        await bot.set_chat_menu_button(
+            chat_id=uid,
+            menu_button=MenuButtonWebApp(text="Открыть CoinTag", web_app=WebAppInfo(url=url)),
+        )
+    except Exception as e:
+        print(f"[menu_button] failed for user={uid}: {e}")
 
 
 async def user_exists(user_id: int) -> bool:
@@ -599,12 +706,13 @@ def main_menu_kb(
     user: dict | None = None,
     bot_username: str = "LarplBot",
     user_id: int | None = None,
+    cache_rev: str | None = None,
 ) -> InlineKeyboardMarkup:
     uid = user_id if user_id is not None else (user.get("user_id") if user else None)
     profile_user = user or {"user_id": uid or 0, "coins": 0, "fortune_spins": 0, "case_opens": 0}
 
-    cases_url = build_shop_webapp_url(profile_user, bot_username, "menu_cases", target_tab="slots")
-    shop_url = build_shop_webapp_url(profile_user, bot_username, "menu_shop", target_tab="shop")
+    cases_url = build_shop_webapp_url(profile_user, bot_username, "menu_cases", target_tab="slots", cache_rev=cache_rev)
+    shop_url = build_shop_webapp_url(profile_user, bot_username, "menu_shop", target_tab="shop", cache_rev=cache_rev)
 
     rows = [
         [
@@ -643,6 +751,9 @@ def admin_panel_kb() -> InlineKeyboardMarkup:
                 make_btn("🎡 Выдать крутки", style="primary", callback_data="adm:spins"),
                 make_btn("📦 Выдать кейсы", style="primary", callback_data="adm:cases"),
             ],
+            [
+                make_btn("🔄 Ресет", style="danger", callback_data="adm:reset"),
+            ],
             [make_btn("⬅️ В меню", style="danger", callback_data="menu:main")],
         ]
     )
@@ -673,8 +784,8 @@ def premium_menu_kb(prefix: str = "buy_prem") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def shop_webapp_kb(user: dict, bot_username: str = "LarplBot") -> InlineKeyboardMarkup:
-    url = build_shop_webapp_url(user, bot_username, "menu_shop", target_tab="shop")
+def shop_webapp_kb(user: dict, bot_username: str = "LarplBot", cache_rev: str | None = None) -> InlineKeyboardMarkup:
+    url = build_shop_webapp_url(user, bot_username, "menu_shop", target_tab="shop", cache_rev=cache_rev)
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -750,6 +861,7 @@ async def build_screen_payload(bot: Bot, user_id: int, screen: str) -> tuple[str
 
     bot_info = await bot.get_me()
     bot_username = bot_info.username or "LarplBot"
+    cache_rev = await get_cache_rev()
 
     spins_val = "∞" if is_admin(user_id) else str(int(user.get("fortune_spins") or 0))
     cases_val = "∞" if is_admin(user_id) else str(int(user.get("case_opens") or 0))
@@ -785,7 +897,7 @@ async def build_screen_payload(bot: Bot, user_id: int, screen: str) -> tuple[str
         ]
         for item in TG_GIFTS.values():
             lines.append(f"• {item['emoji']} <b>{item['name']}</b> — <b>{item['coins']} CoinTag</b> ({item['stars']} ★)")
-        return "\n".join(lines), shop_webapp_kb(user, bot_username)
+        return "\n".join(lines), shop_webapp_kb(user, bot_username, cache_rev=cache_rev)
 
     if screen == "premium":
         text = (
@@ -807,13 +919,13 @@ async def build_screen_payload(bot: Bot, user_id: int, screen: str) -> tuple[str
         if not is_admin(user_id):
             return (
                 "Добро пожаловать! Выбирай нужный раздел кнопками ниже:",
-                main_menu_kb(user, bot_username, user_id),
+                main_menu_kb(user, bot_username, user_id, cache_rev=cache_rev),
             )
         return "🛠 <b>Админ-панель</b>\n\nВыбери действие:", admin_panel_kb()
 
     return (
         "Добро пожаловать! Выбирай нужный раздел кнопками ниже:",
-        main_menu_kb(user, bot_username, user_id),
+        main_menu_kb(user, bot_username, user_id, cache_rev=cache_rev),
     )
 
 
@@ -880,7 +992,8 @@ async def send_one_random_promo(bot: Bot, user_id: int):
             return
         bot_info = await bot.get_me()
         bot_username = bot_info.username or "LarplBot"
-        variants = build_promo_messages(user, bot_username)
+        cache_rev = await get_cache_rev()
+        variants = build_promo_messages(user, bot_username, cache_rev=cache_rev)
         text, kb = random.choice(variants)
 
         msg = await bot.send_message(
@@ -889,6 +1002,7 @@ async def send_one_random_promo(bot: Bot, user_id: int):
             reply_markup=kb,
             parse_mode="HTML",
         )
+        await track_message(user_id, msg.message_id)
         key = (msg.chat.id, msg.message_id)
         active_promo_cache[key] = {
             "chat_id": msg.chat.id,
@@ -950,6 +1064,7 @@ async def send_screen_with_autodel(
         reply_markup=kb,
         parse_mode="HTML",
     )
+    await track_message(user_id, msg.message_id)
     active_screen_cache[user_id] = {
         "chat_id": msg.chat.id,
         "message_id": msg.message_id,
@@ -990,19 +1105,21 @@ async def push_update_to_all(bot: Bot) -> tuple[int, int]:
 
     bot_info = await bot.get_me()
     bot_username = bot_info.username or "LarplBot"
+    cache_rev = await get_cache_rev()
 
     sent = 0
     failed = 0
     for (uid,) in rows:
         try:
             u = await get_user(uid)
+            await sync_user_menu_button(bot, u, bot_username, cache_rev=cache_rev)
             await send_screen_with_autodel(
                 bot,
                 uid,
                 uid,
                 "main",
                 "🔄 <b>Бот и магазин обновлены!</b>\nЗабирай бонус и заглядывай в <b>Магазин</b> 🛒",
-                main_menu_kb(u, bot_username, uid),
+                main_menu_kb(u, bot_username, uid, cache_rev=cache_rev),
             )
             sent += 1
             await asyncio.sleep(0.05)
@@ -1011,14 +1128,103 @@ async def push_update_to_all(bot: Bot) -> tuple[int, int]:
     return sent, failed
 
 
+async def run_global_reset_for_all(bot: Bot, admin_chat_id: int) -> tuple[int, int, int, str]:
+    new_rev = await bump_cache_rev()
+    await cleanup_expired_premiums_db()
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT user_id FROM users ORDER BY user_id ASC")
+        rows = await cur.fetchall()
+
+    bot_info = await bot.get_me()
+    bot_username = bot_info.username or "LarplBot"
+
+    total_users = len(rows)
+    deleted_msgs = 0
+    refreshed_users = 0
+
+    for (uid,) in rows:
+        uid = int(uid)
+        if uid == admin_chat_id:
+            u_adm = await get_user(uid)
+            if u_adm:
+                await sync_user_menu_button(bot, u_adm, bot_username, cache_rev=new_rev)
+            continue
+
+        msg_ids = await get_tracked_messages(uid)
+        for mid in msg_ids:
+            try:
+                await bot.delete_message(chat_id=uid, message_id=mid)
+                deleted_msgs += 1
+            except Exception:
+                pass
+            await asyncio.sleep(0.02)
+
+        for pkey, ptask in list(promo_autodel_tasks.items()):
+            if pkey[0] == uid:
+                promo_autodel_tasks.pop(pkey, None)
+                active_promo_cache.pop(pkey, None)
+                if not ptask.done():
+                    ptask.cancel()
+
+        await clear_tracked_messages(uid)
+
+        u = await get_user(uid)
+        if not u:
+            continue
+
+        await sync_user_menu_button(bot, u, bot_username, cache_rev=new_rev)
+
+        try:
+            welcome_msg = await bot.send_message(
+                chat_id=uid,
+                text=(
+                    "🔄 <b>Кэш Mini App и меню очищен!</b>\n"
+                    "Выполнен <b>/start</b> — актуальная версия загружена."
+                ),
+                reply_markup=ReplyKeyboardRemove(),
+                parse_mode="HTML",
+            )
+            await track_message(uid, welcome_msg.message_id)
+
+            if int(u.get("welcome_spin_claimed") or 0) == 0 or is_admin(uid):
+                spin_offer = await bot.send_message(
+                    chat_id=uid,
+                    text="🎡 <b>ВАМ ДОСТУПНА 1 КРУТКА</b>",
+                    reply_markup=welcome_spin_offer_kb(),
+                    parse_mode="HTML",
+                )
+                await track_message(uid, spin_offer.message_id)
+
+            await send_screen_with_autodel(
+                bot,
+                uid,
+                uid,
+                "main",
+                "Добро пожаловать! Выбирай нужный раздел кнопками ниже:",
+                main_menu_kb(u, bot_username, uid, cache_rev=new_rev),
+            )
+            refreshed_users += 1
+        except Exception as e:
+            print(f"[global_reset] failed for user={uid}: {e}")
+
+        await asyncio.sleep(0.05)
+
+    return total_users, deleted_msgs, refreshed_users, new_rev
+
+
 async def process_gift_order(message: Message, item_key: str, bot: Bot, charge_coins: bool = True):
     item = TG_GIFTS.get(item_key)
     bot_info = await bot.get_me()
     bot_username = bot_info.username or "LarplBot"
+    cache_rev = await get_cache_rev()
 
     if not item:
         u = await get_user(message.from_user.id)
-        await message.answer("❌ Выбран неизвестный ТГ-подарок.", reply_markup=main_menu_kb(u, bot_username, message.from_user.id))
+        await message.answer(
+            "❌ Выбран неизвестный ТГ-подарок.",
+            reply_markup=main_menu_kb(u, bot_username, message.from_user.id, cache_rev=cache_rev),
+        )
         return
 
     user_id = message.from_user.id
@@ -1033,7 +1239,7 @@ async def process_gift_order(message: Message, item_key: str, bot: Bot, charge_c
             await message.answer(
                 f"❌ Недостаточно CoinTag для вывода <b>{item['emoji']} {item['name']}</b>!\n"
                 f"Нужно: <b>{item['coins']} CoinTag</b> ({item['stars']} ★), у тебя: <b>{current} CoinTag</b>.",
-                reply_markup=main_menu_kb(user, bot_username, user_id),
+                reply_markup=main_menu_kb(user, bot_username, user_id, cache_rev=cache_rev),
                 parse_mode="HTML",
             )
             return
@@ -1044,7 +1250,10 @@ async def process_gift_order(message: Message, item_key: str, bot: Bot, charge_c
                 (item["coins"], user_id, item["coins"]),
             )
             if cur.rowcount == 0:
-                await message.answer("❌ Недостаточно CoinTag!", reply_markup=main_menu_kb(user, bot_username, user_id))
+                await message.answer(
+                    "❌ Недостаточно CoinTag!",
+                    reply_markup=main_menu_kb(user, bot_username, user_id, cache_rev=cache_rev),
+                )
                 return
             await db.execute(
                 """
@@ -1073,7 +1282,7 @@ async def process_gift_order(message: Message, item_key: str, bot: Bot, charge_c
         "main",
         f"✅ Заявка на вывод ТГ-подарка <b>{item['emoji']} {item['name']}</b> оформлена!\n"
         f"Списано: <b>{spent} CoinTag</b>.",
-        main_menu_kb(updated_user, bot_username, user_id),
+        main_menu_kb(updated_user, bot_username, user_id, cache_rev=cache_rev),
     )
 
     try:
@@ -1151,11 +1360,12 @@ async def send_coins_gift(sender_id: int, recipient_id: int, amount: int, bot: B
         await db.commit()
 
     try:
-        await bot.send_message(
+        m = await bot.send_message(
             recipient_id,
             f"🎁 Тебе подарили <b>{amount} CoinTag</b> от пользователя <code>{sender_id}</code>!",
             parse_mode="HTML",
         )
+        await track_message(recipient_id, m.message_id)
     except Exception:
         pass
 
@@ -1164,6 +1374,8 @@ async def send_coins_gift(sender_id: int, recipient_id: int, amount: int, bot: B
 
 async def handle_start(message: Message, command: CommandObject, bot: Bot):
     user_id = message.from_user.id
+    await track_message(user_id, message.message_id)
+
     args = (command.args or "").strip()
     ref_id = int(args) if args.isdigit() else None
 
@@ -1177,7 +1389,9 @@ async def handle_start(message: Message, command: CommandObject, bot: Bot):
 
     bot_info = await bot.get_me()
     bot_username = bot_info.username or "LarplBot"
+    cache_rev = await get_cache_rev()
     user = await get_user(user_id)
+    await sync_user_menu_button(bot, user, bot_username, cache_rev=cache_rev)
 
     if args == "buy_fortune" and not is_admin(user_id):
         await message.answer_invoice(
@@ -1218,7 +1432,7 @@ async def handle_start(message: Message, command: CommandObject, bot: Bot):
                 message.chat.id,
                 "main",
                 msg,
-                main_menu_kb(u_now, bot_username, user_id),
+                main_menu_kb(u_now, bot_username, user_id, cache_rev=cache_rev),
             )
             return
 
@@ -1237,11 +1451,12 @@ async def handle_start(message: Message, command: CommandObject, bot: Bot):
                 return
 
     if is_first_visit or is_admin(user_id):
-        await message.answer(
+        m_offer = await message.answer(
             "🎡 <b>ВАМ ДОСТУПНА 1 КРУТКА</b>",
             reply_markup=welcome_spin_offer_kb(),
             parse_mode="HTML",
         )
+        await track_message(user_id, m_offer.message_id)
 
     await send_screen_with_autodel(
         bot,
@@ -1249,7 +1464,7 @@ async def handle_start(message: Message, command: CommandObject, bot: Bot):
         message.chat.id,
         "main",
         "Добро пожаловать! Выбирай нужный раздел кнопками ниже:",
-        main_menu_kb(user, bot_username, user_id),
+        main_menu_kb(user, bot_username, user_id, cache_rev=cache_rev),
     )
 
     restart_user_promo_timer(bot, user_id, send_immediately=True)
@@ -1286,6 +1501,7 @@ async def handle_welcome_spin_callbacks(callback: CallbackQuery, bot: Bot):
 
         bot_info = await bot.get_me()
         bot_username = bot_info.username or "LarplBot"
+        cache_rev = await get_cache_rev()
         user = await get_user(user_id)
 
         await callback.answer("🎡 +1 крутка получена!", show_alert=False)
@@ -1295,7 +1511,7 @@ async def handle_welcome_spin_callbacks(callback: CallbackQuery, bot: Bot):
             callback.message.chat.id,
             "main",
             f"{msg}\n\nЗаглядывай в <b>Магазин</b> 🛒 и крути колесо!",
-            main_menu_kb(user, bot_username, user_id),
+            main_menu_kb(user, bot_username, user_id, cache_rev=cache_rev),
         )
 
 
@@ -1398,6 +1614,25 @@ async def handle_admin_callbacks(callback: CallbackQuery, bot: Bot):
 
     sub = callback.data.split(":", 1)[1]
     uid = callback.from_user.id
+
+    if sub == "reset":
+        await callback.answer("Запускаю ресет...", show_alert=False)
+        await callback.message.edit_text(
+            "🔄 <b>Выполняю ресет...</b>\nОчищаю кэш Mini App и главное меню, удаляю сообщения и обновляю пользователей.",
+            parse_mode="HTML",
+        )
+        total_u, del_cnt, refreshed_cnt, new_rev = await run_global_reset_for_all(bot, callback.message.chat.id)
+        await callback.message.edit_text(
+            f"✅ <b>Ресет выполнен!</b>\n\n"
+            f"• Новая ревизия кэша Mini App / меню: <code>{new_rev}</code>\n"
+            f"• Пользователей в базе: <b>{total_u}</b>\n"
+            f"• Удалено сообщений: <b>{del_cnt}</b>\n"
+            f"• Обновлено / отправлен /start: <b>{refreshed_cnt}</b>\n"
+            f"• Промокоды и токены: <b>не затронуты</b>",
+            reply_markup=admin_panel_kb(),
+            parse_mode="HTML",
+        )
+        return
 
     if sub == "stats":
         async with aiosqlite.connect(DB_PATH) as db:
@@ -1529,11 +1764,12 @@ async def handle_gift_coins_amount(callback: CallbackQuery, bot: Bot):
     ok, msg = await send_coins_gift(sender_id, recipient_id, amount, bot)
     u_now = await get_user(sender_id)
     bot_info = await bot.get_me()
+    cache_rev = await get_cache_rev()
     await replace_screen_on_callback(
         callback,
         "main",
         msg,
-        main_menu_kb(u_now, bot_username=bot_info.username or "LarplBot", user_id=sender_id),
+        main_menu_kb(u_now, bot_username=bot_info.username or "LarplBot", user_id=sender_id, cache_rev=cache_rev),
     )
 
 
@@ -1551,6 +1787,7 @@ async def handle_successful_payment(message: Message, bot: Bot):
     parts = payload.split(":")
     bot_info = await bot.get_me()
     bot_username = bot_info.username or "LarplBot"
+    cache_rev = await get_cache_rev()
 
     if payload == "buy_fortune_spin":
         await add_fortune_spins(user_id, 1)
@@ -1562,7 +1799,9 @@ async def handle_successful_payment(message: Message, bot: Bot):
                     make_btn(
                         "🎰 Открыть Mini App",
                         style="success",
-                        web_app=WebAppInfo(url=build_shop_webapp_url(user, bot_username, "after_spin_pay", "slots")),
+                        web_app=WebAppInfo(
+                            url=build_shop_webapp_url(user, bot_username, "after_spin_pay", "slots", cache_rev=cache_rev)
+                        ),
                     )
                 ]
             ]
@@ -1584,7 +1823,9 @@ async def handle_successful_payment(message: Message, bot: Bot):
                     make_btn(
                         "📦 Открыть Mini App",
                         style="success",
-                        web_app=WebAppInfo(url=build_shop_webapp_url(user, bot_username, "after_case_pay", "slots")),
+                        web_app=WebAppInfo(
+                            url=build_shop_webapp_url(user, bot_username, "after_case_pay", "slots", cache_rev=cache_rev)
+                        ),
                     )
                 ]
             ]
@@ -1602,7 +1843,7 @@ async def handle_successful_payment(message: Message, bot: Bot):
         u_now = await get_user(user_id)
         await message.answer(
             f"👑 Оплата прошла! Тебе активирован <b>{PREMIUM_TARIFFS[tariff_key]['title']}</b>.",
-            reply_markup=main_menu_kb(u_now, bot_username, user_id),
+            reply_markup=main_menu_kb(u_now, bot_username, user_id, cache_rev=cache_rev),
             parse_mode="HTML",
         )
         return
@@ -1614,7 +1855,7 @@ async def handle_successful_payment(message: Message, bot: Bot):
         u_now = await get_user(user_id)
         await message.answer(
             f"🎁 Подарок <b>{PREMIUM_TARIFFS[tariff_key]['title']}</b> отправлен пользователю <code>{recipient_id}</code>!",
-            reply_markup=main_menu_kb(u_now, bot_username, user_id),
+            reply_markup=main_menu_kb(u_now, bot_username, user_id, cache_rev=cache_rev),
             parse_mode="HTML",
         )
         try:
@@ -1750,6 +1991,7 @@ async def handle_webapp_data(message: Message, bot: Bot):
     if not message.web_app_data:
         return
     user_id = message.from_user.id
+    await track_message(user_id, message.message_id)
     await ensure_user(user_id, message.from_user.username, message.from_user.full_name)
 
     try:
@@ -1836,7 +2078,8 @@ async def handle_gift_mode(callback: CallbackQuery):
             "Нажми кнопку внизу, чтобы выбрать пользователя из контактов."
         )
 
-    await callback.message.answer(info_text, reply_markup=pick_contact_reply_kb(label), parse_mode="HTML")
+    m = await callback.message.answer(info_text, reply_markup=pick_contact_reply_kb(label), parse_mode="HTML")
+    await track_message(user_id, m.message_id)
     await callback.answer()
 
 
@@ -1847,44 +2090,52 @@ async def handle_users_shared(message: Message):
     shared = message.users_shared.users[0]
     recipient_id = shared.user_id
     sender_id = message.from_user.id
+    await track_message(sender_id, message.message_id)
+
     state = pending_gift_state.get(sender_id) or {"mode": "coins"}
     state["recipient_id"] = recipient_id
     pending_gift_state[sender_id] = state
 
-    await message.answer(
+    m1 = await message.answer(
         f"✅ Выбран пользователь ID <code>{recipient_id}</code>.",
         reply_markup=ReplyKeyboardRemove(),
         parse_mode="HTML",
     )
+    await track_message(sender_id, m1.message_id)
 
     if state.get("mode") == "premium":
-        await message.answer(
+        m2 = await message.answer(
             f"👑 Выбери тариф Премиума для отправки пользователю <code>{recipient_id}</code>:",
             reply_markup=premium_menu_kb("gift_prem_tariff"),
             parse_mode="HTML",
         )
     else:
-        await message.answer(
+        m2 = await message.answer(
             f"🪙 Выбери сумму CoinTag для подарка пользователю <code>{recipient_id}</code>:",
             reply_markup=gift_coins_amounts_kb(),
             parse_mode="HTML",
         )
+    await track_message(sender_id, m2.message_id)
 
 
 async def handle_text_messages(message: Message, bot: Bot):
+    await track_message(message.from_user.id, message.message_id)
+
     if message.text and message.text.strip() == "❌ Отмена":
         pending_gift_state.pop(message.from_user.id, None)
         pending_admin_action.pop(message.from_user.id, None)
         bot_info = await bot.get_me()
+        cache_rev = await get_cache_rev()
         u_now = await get_user(message.from_user.id)
-        await message.answer("Действие отменено.", reply_markup=ReplyKeyboardRemove())
+        m_cancel = await message.answer("Действие отменено.", reply_markup=ReplyKeyboardRemove())
+        await track_message(message.from_user.id, m_cancel.message_id)
         await send_screen_with_autodel(
             bot,
             message.from_user.id,
             message.chat.id,
             "main",
             "Добро пожаловать! Выбирай нужный раздел кнопками ниже:",
-            main_menu_kb(u_now, bot_username=bot_info.username or "LarplBot", user_id=message.from_user.id),
+            main_menu_kb(u_now, bot_username=bot_info.username or "LarplBot", user_id=message.from_user.id, cache_rev=cache_rev),
         )
         return
 
