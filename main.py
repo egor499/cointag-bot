@@ -567,7 +567,7 @@ async def grant_premium(target_user_id: int, tariff_key: str):
 
 
 # ==============================================================================
-# СЕРВЕРНАЯ ЛОГИКА ОТКРЫТИЯ КЕЙСОВ, КОЛЁС И ВЫВОДА ПОДАРКОВ
+# СЕРВЕРНАЯ ЛОГИКА: ДРОП В ИНВЕНТАРЬ, ПОКУПКА В МАГАЗИНЕ И ВЫВОД ПОДАРКОВ
 # ==============================================================================
 async def execute_server_spin(user_id: int, tier_id: str, client_nonce: str | None = None) -> dict:
     tier = WHEEL_TIERS.get(tier_id)
@@ -599,7 +599,10 @@ async def execute_server_spin(user_id: int, tier_id: str, client_nonce: str | No
         inv_id = None
         if won_sector["type"] == "coins":
             amt = int(won_sector["amount"])
-            await db.execute("UPDATE users SET coins = coins + ?, total_opened = total_opened + 1 WHERE user_id = ?", (amt, user_id))
+            await db.execute(
+                "UPDATE users SET coins = coins + ?, total_opened = total_opened + 1 WHERE user_id = ?",
+                (amt, user_id),
+            )
         else:
             gift_id = won_sector["gift_id"]
             ins = await db.execute(
@@ -649,7 +652,10 @@ async def execute_server_case_open(user_id: int, tier_id: str, client_nonce: str
         inv_id = None
         if won_drop["type"] == "coins":
             amt = int(won_drop["amount"])
-            await db.execute("UPDATE users SET coins = coins + ?, total_opened = total_opened + 1 WHERE user_id = ?", (amt, user_id))
+            await db.execute(
+                "UPDATE users SET coins = coins + ?, total_opened = total_opened + 1 WHERE user_id = ?",
+                (amt, user_id),
+            )
         else:
             gift_id = won_drop["gift_id"]
             ins = await db.execute(
@@ -671,6 +677,50 @@ async def execute_server_case_open(user_id: int, tier_id: str, client_nonce: str
         "inventory_id": inv_id,
         "coins": user["coins"],
         "tickets": tickets,
+        "inventory": inventory,
+    }
+
+
+async def execute_shop_buy_to_inventory(
+    user_id: int,
+    gift_id: str,
+    client_nonce: str | None = None,
+) -> dict:
+    """Покупка подарка в магазине за CoinTag: списывает коины и кладёт подарок в инвентарь."""
+    gift = TG_GIFTS.get(gift_id)
+    if not gift:
+        return {"ok": False, "error": "Неизвестный подарок"}
+
+    await ensure_user(user_id)
+    if client_nonce:
+        if not await consume_claim_token_once(user_id, f"buy_{client_nonce}"):
+            return {"ok": False, "error": "Покупка уже обработана"}
+
+    cost = int(gift["coins"])
+    async with aiosqlite.connect(DB_PATH) as db:
+        if not is_admin(user_id):
+            cur = await db.execute(
+                "UPDATE users SET coins = coins - ? WHERE user_id = ? AND coins >= ?",
+                (cost, user_id, cost),
+            )
+            if cur.rowcount == 0:
+                return {"ok": False, "error": f"Недостаточно CoinTag (нужно {cost})"}
+        ins = await db.execute(
+            "INSERT INTO user_inventory (user_id, gift_id, source, status, created_at) VALUES (?, ?, 'Магазин CoinTag', 'in_stock', ?)",
+            (user_id, gift_id, int(time.time())),
+        )
+        inv_id = ins.lastrowid
+        await db.commit()
+
+    user = await get_user(user_id)
+    inventory = await get_user_inventory(user_id)
+    push_live_drop(mask_user_label(user, user_id), f"{gift['emoji']} {gift['name']}", "Магазин CoinTag")
+
+    return {
+        "ok": True,
+        "inventory_id": inv_id,
+        "gift": gift,
+        "coins": user["coins"],
         "inventory": inventory,
     }
 
@@ -712,56 +762,78 @@ async def execute_withdraw_request(
     bot: Bot,
     user_id: int,
     username: str | None,
-    gift_id: str,
+    gift_id: str | None = None,
     inv_id: int | None = None,
     client_nonce: str | None = None,
 ) -> dict:
-    gift = TG_GIFTS.get(gift_id)
-    if not gift:
-        return {"ok": False, "error": "Неизвестный подарок"}
-
+    """
+    Запрос на вывод подарка:
+    - Доступен только при активном PREMIUM (или админу).
+    - Если передан inv_id — берёт подарок из инвентаря и переводит его в статус 'withdrawn'.
+    - Если inv_id не передан — списывает стоимость подарка из магазина (если хватает коинов).
+    - Создаёт заявку в shop_orders и отправляет уведомление на ADMIN_ID.
+    """
     await ensure_user(user_id, username=username)
     await cleanup_expired_premiums_db()
     user = await get_user(user_id)
+
+    if not is_premium_active(user):
+        return {"ok": False, "error": "Вывод подарков доступен только с активным 👑 PREMIUM"}
 
     if client_nonce:
         if not await consume_claim_token_once(user_id, f"wd_{client_nonce}"):
             return {"ok": False, "error": "Заявка уже отправлена"}
 
     spent_coins = 0
-    source_note = "Магазин CoinTag"
+    source_note = "Инвентарь"
+    resolved_gift_id = gift_id
 
     async with aiosqlite.connect(DB_PATH) as db:
         if inv_id is not None:
             cur = await db.execute(
+                "SELECT gift_id FROM user_inventory WHERE id = ? AND user_id = ? AND status = 'in_stock'",
+                (int(inv_id), user_id),
+            )
+            row = await cur.fetchone()
+            if not row:
+                return {"ok": False, "error": "Подарок уже выведен или не найден в инвентаре"}
+            resolved_gift_id = row[0]
+            upd = await db.execute(
                 "UPDATE user_inventory SET status = 'withdrawn' WHERE id = ? AND user_id = ? AND status = 'in_stock'",
                 (int(inv_id), user_id),
             )
-            if cur.rowcount == 0:
-                return {"ok": False, "error": "Подарок уже выведен или не найден в инвентаре"}
+            if upd.rowcount == 0:
+                return {"ok": False, "error": "Не удалось зарезервировать подарок из инвентаря"}
             source_note = f"Из инвентаря (#{inv_id})"
         else:
-            if not is_premium_active(user):
-                return {"ok": False, "error": "Вывод из магазина за CoinTag доступен с PREMIUM"}
-            cost = int(gift["coins"])
-            cur = await db.execute(
-                "UPDATE users SET coins = coins - ? WHERE user_id = ? AND coins >= ?",
-                (cost, user_id, cost),
-            )
-            if cur.rowcount == 0:
-                return {"ok": False, "error": f"Недостаточно CoinTag (нужно {cost})"}
+            if not resolved_gift_id or resolved_gift_id not in TG_GIFTS:
+                return {"ok": False, "error": "Неизвестный подарок"}
+            cost = int(TG_GIFTS[resolved_gift_id]["coins"])
+            if not is_admin(user_id):
+                cur = await db.execute(
+                    "UPDATE users SET coins = coins - ? WHERE user_id = ? AND coins >= ?",
+                    (cost, user_id, cost),
+                )
+                if cur.rowcount == 0:
+                    return {"ok": False, "error": f"Недостаточно CoinTag (нужно {cost})"}
             spent_coins = cost
+            source_note = "Прямой вывод из магазина"
+
+        gift = TG_GIFTS.get(resolved_gift_id)
+        if not gift:
+            return {"ok": False, "error": "Неизвестный подарок"}
 
         ins = await db.execute(
             """
             INSERT INTO shop_orders (user_id, item_key, coins_spent, inventory_id, status, created_at)
             VALUES (?, ?, ?, ?, 'pending', ?)
             """,
-            (user_id, gift_id, spent_coins, inv_id, int(time.time())),
+            (user_id, resolved_gift_id, spent_coins, inv_id, int(time.time())),
         )
         order_id = ins.lastrowid
         await db.commit()
 
+    gift = TG_GIFTS[resolved_gift_id]
     updated = await get_user(user_id)
     rem_coins = updated["coins"] if updated else 0
     inventory = await get_user_inventory(user_id)
@@ -779,11 +851,11 @@ async def execute_withdraw_request(
 
     try:
         user_msg = (
-            f"✅ <b>Заявка #{order_id} на вывод подарка создана!</b>\n"
+            f"✅ <b>Заявка #{order_id} на вывод подарка отправлена!</b>\n"
             f"🎁 Подарок: <b>{gift['emoji']} {gift['name']}</b>\n"
-            f"🪙 Списано: <b>{spent_coins} CoinTag</b>\n"
-            f"💳 Остаток: <b>{rem_coins} CoinTag</b>\n"
-            f"Ожидайте отправки подарка администратором."
+            f"📦 Источник: <b>{source_note}</b>\n"
+            f"💳 Остаток баланса: <b>{rem_coins} CoinTag</b>\n"
+            f"Ожидайте отправку подарка администратором."
         )
         await send_screen_with_autodel(bot, user_id, user_id, "main", user_msg, main_menu_kb(user_id))
     except Exception:
@@ -865,7 +937,7 @@ def build_shop_webapp_url(
     user: dict,
     tickets: dict,
     bot_username: str = "LarplBot",
-    close_on_withdraw: bool = True,
+    close_on_withdraw: bool = False,
 ) -> str:
     uid = int(user["user_id"])
     admin_flag = 1 if is_admin(uid) else 0
@@ -880,6 +952,8 @@ def build_shop_webapp_url(
             "coins": coins,
             "rate": COINS_PER_STAR,
             "has_premium": has_prem,
+            "require_premium_withdraw": 1,
+            "gifts_to_inventory": 1,
             "is_admin": admin_flag,
             "bot": bot_username,
             "api_url": PUBLIC_API_URL,
@@ -892,7 +966,7 @@ def build_shop_webapp_url(
 
 
 def build_promo_messages(user: dict, tickets: dict, bot_username: str) -> list[tuple[str, InlineKeyboardMarkup]]:
-    shop_url = build_shop_webapp_url(user, tickets, bot_username, close_on_withdraw=True)
+    shop_url = build_shop_webapp_url(user, tickets, bot_username, close_on_withdraw=False)
     webapp = WebAppInfo(url=shop_url)
     return [
         (
@@ -960,7 +1034,7 @@ def premium_menu_kb(prefix: str = "buy_prem") -> InlineKeyboardMarkup:
 
 
 def shop_webapp_kb(user: dict, tickets: dict, bot_username: str = "LarplBot") -> InlineKeyboardMarkup:
-    url = build_shop_webapp_url(user, tickets, bot_username, close_on_withdraw=True)
+    url = build_shop_webapp_url(user, tickets, bot_username, close_on_withdraw=False)
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [make_btn("🛍 Открыть CoinTag Mini App", style="success", web_app=WebAppInfo(url=url))],
@@ -1050,8 +1124,8 @@ async def build_screen_payload(bot: Bot, user_id: int, screen: str) -> tuple[str
         lines = [
             "🛒 <b>Магазин и Рулетка CoinTag</b>",
             f"Твой баланс: <b>{user['coins']} CoinTag</b>",
-            f"Курс вывода: <b>1 ★ = {COINS_PER_STAR} CoinTag</b>\n",
-            "Доступные подарки:",
+            "Подарки попадают в инвентарь, а их вывод доступен с <b>PREMIUM</b>.\n",
+            "Подарки в каталоге:",
         ]
         for item in TG_GIFTS.values():
             lines.append(f"• {item['emoji']} <b>{item['name']}</b> — <b>{item['coins']} CoinTag</b> ({item['stars']} ★)")
@@ -1062,7 +1136,7 @@ async def build_screen_payload(bot: Bot, user_id: int, screen: str) -> tuple[str
             "👑 <b>Премиум-статус</b>\n"
             f"Текущий статус: <b>{format_premium_status(user)}</b>\n\n"
             "Преимущества PREMIUM:\n"
-            "• Вывод подарков из магазина за CoinTag\n"
+            "• Доступ к запросу на вывод подарков из инвентаря\n"
             "• x2 награда за приглашённых друзей\n"
             "• +50% к ежедневному бонусу и доступ в VIP-раздел\n\n"
             "Выбери тариф:"
@@ -1074,7 +1148,7 @@ async def build_screen_payload(bot: Bot, user_id: int, screen: str) -> tuple[str
             return "Добро пожаловать! Выбирай нужный раздел кнопками ниже:", main_menu_kb(user_id)
         text = (
             "⚡ <b>VIP-раздел</b>\n\n"
-            "Добро пожаловать в VIP! У тебя активирован повышенный бонус и мгновенный вывод подарков в Mini App."
+            "Добро пожаловать в VIP! У тебя активирован повышенный бонус и доступ к выводу подарков в Mini App."
         )
         return text, back_menu_kb()
 
@@ -1378,7 +1452,7 @@ async def handle_order_callbacks(callback: CallbackQuery, bot: Bot):
         await db.commit()
 
     gift = TG_GIFTS.get(item_key, {"emoji": "🎁", "name": item_key})
-    status_label = "✅ ВЫПОЛНЕНО" if decision == "done" else "❌ ОТКЛОНЕНО (средства/подарок возвращены)"
+    status_label = "✅ ВЫПОЛНЕНО" if decision == "done" else "❌ ОТКЛОНЕНО (предмет/средства возвращены)"
     await callback.message.edit_text(
         f"{callback.message.html_text}\n\n<b>Статус:</b> {status_label}",
         parse_mode="HTML",
@@ -1395,7 +1469,7 @@ async def handle_order_callbacks(callback: CallbackQuery, bot: Bot):
         else:
             await bot.send_message(
                 target_uid,
-                f"⚠️ Заявка <b>#{order_id}</b> на подарок <b>{gift['emoji']} {gift['name']}</b> отклонена. Подарок или CoinTag возвращены на аккаунт.",
+                f"⚠️ Заявка <b>#{order_id}</b> на подарок <b>{gift['emoji']} {gift['name']}</b> отклонена. Подарок возвращён в инвентарь или средства на баланс.",
                 parse_mode="HTML",
             )
     except Exception:
@@ -1436,7 +1510,7 @@ async def handle_admin_callbacks(callback: CallbackQuery, bot: Bot):
                     target_id,
                     target_id,
                     "main",
-                    "🔄 <b>CoinTag Mini App обновлён!</b>\nДобавлены новые колёса фортуны, кейсы разных редкостей и инвентарь подарков 🎰",
+                    "🔄 <b>CoinTag Mini App обновлён!</b>\nПодарки из кейсов и магазина попадают в инвентарь, а их вывод доступен с PREMIUM 🎰",
                     main_menu_kb(target_id),
                 )
                 sent += 1
@@ -1642,6 +1716,7 @@ async def handle_successful_payment(message: Message, bot: Bot):
 
 
 async def handle_webapp_data(message: Message, bot: Bot):
+    """Резервный канал через tg.sendData."""
     if not message.web_app_data:
         return
     user_id = message.from_user.id
@@ -1654,7 +1729,10 @@ async def handle_webapp_data(message: Message, bot: Bot):
     action = payload.get("action")
     nonce = str(payload.get("nonce") or "")
 
-    if action == "shop_withdraw":
+    if action == "buy_gift" or action == "shop_buy":
+        gift_id = str(payload.get("item_id") or payload.get("gift_id") or "")
+        await execute_shop_buy_to_inventory(user_id=user_id, gift_id=gift_id, client_nonce=nonce)
+    elif action == "shop_withdraw" or action == "withdraw_gift":
         gift_id = str(payload.get("item_id") or payload.get("gift_id") or "")
         inv_id = payload.get("inv_id")
         await execute_withdraw_request(
@@ -1746,6 +1824,8 @@ async def api_get_state(request: web.Request):
             "user_id": user_id,
             "coins": user["coins"],
             "has_premium": is_premium_active(user),
+            "require_premium_withdraw": True,
+            "gifts_to_inventory": True,
             "is_admin": is_admin(user_id),
             "streak_days": user.get("streak_days") or 0,
             "referrals_count": user.get("referrals_count") or 0,
@@ -1782,7 +1862,12 @@ async def api_post_action(request: web.Request):
         res = await execute_server_case_open(user_id, str(data.get("tier_id") or "common"), nonce)
         return web.json_response(res, headers=cors_headers())
 
-    if action == "shop_withdraw":
+    if action == "buy_gift" or action == "shop_buy":
+        gift_id = str(data.get("item_id") or data.get("gift_id") or "")
+        res = await execute_shop_buy_to_inventory(user_id=user_id, gift_id=gift_id, client_nonce=nonce)
+        return web.json_response(res, headers=cors_headers())
+
+    if action == "shop_withdraw" or action == "withdraw_gift":
         assert GLOBAL_BOT is not None
         gift_id = str(data.get("item_id") or data.get("gift_id") or "")
         inv_id = data.get("inv_id")
