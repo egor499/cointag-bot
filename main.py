@@ -74,9 +74,9 @@ WHEEL_TIERS = {
         "badge": "ОБЫЧНОЕ",
         "stars": 10,
         "sectors": [
-            {"id": "c25", "label": "25 CoinTag", "emoji": "🪙", "type": "coins", "amount": 25, "chance": 68.0, "color": "#e2e8f0", "text_color": "#0f172a"},
-            {"id": "c60", "label": "60 CoinTag", "emoji": "🪙", "type": "coins", "amount": 60, "chance": 26.0, "color": "#7c3aed", "text_color": "#ffffff"},
-            {"id": "bear", "label": "Мишка", "emoji": "🧸", "type": "gift", "gift_id": "bear", "chance": 6.0, "color": "#18181b", "text_color": "#f3e8ff"},
+            {"id": "c25", "label": "25 CoinTag", "emoji": "🪙", "type": "coins", "amount": 25, "chance": 74.0, "color": "#e2e8f0", "text_color": "#0f172a"},
+            {"id": "c50", "label": "50 CoinTag", "emoji": "🪙", "type": "coins", "amount": 50, "chance": 22.0, "color": "#7c3aed", "text_color": "#ffffff"},
+            {"id": "bear", "label": "Мишка", "emoji": "🧸", "type": "gift", "gift_id": "bear", "chance": 4.0, "color": "#18181b", "text_color": "#f3e8ff"},
         ],
     },
     "neon": {
@@ -86,10 +86,10 @@ WHEEL_TIERS = {
         "badge": "РЕДКОЕ",
         "stars": 35,
         "sectors": [
-            {"id": "c100", "label": "100 CoinTag", "emoji": "🪙", "type": "coins", "amount": 100, "chance": 58.0, "color": "#c4b5fd", "text_color": "#1e1b4b"},
-            {"id": "c250", "label": "250 CoinTag", "emoji": "💎", "type": "coins", "amount": 250, "chance": 28.0, "color": "#9333ea", "text_color": "#ffffff"},
-            {"id": "bear", "label": "Мишка", "emoji": "🧸", "type": "gift", "gift_id": "bear", "chance": 10.0, "color": "#3b0764", "text_color": "#ffffff"},
-            {"id": "heart", "label": "Сердечко", "emoji": "💖", "type": "gift", "gift_id": "heart", "chance": 4.0, "color": "#09090b", "text_color": "#f5d0fe"},
+            {"id": "c90", "label": "90 CoinTag", "emoji": "🪙", "type": "coins", "amount": 90, "chance": 68.0, "color": "#c4b5fd", "text_color": "#1e1b4b"},
+            {"id": "c200", "label": "200 CoinTag", "emoji": "💎", "type": "coins", "amount": 200, "chance": 24.0, "color": "#9333ea", "text_color": "#ffffff"},
+            {"id": "bear", "label": "Мишка", "emoji": "🧸", "type": "gift", "gift_id": "bear", "chance": 6.0, "color": "#3b0764", "text_color": "#ffffff"},
+            {"id": "heart", "label": "Сердечко", "emoji": "💖", "type": "gift", "gift_id": "heart", "chance": 2.0, "color": "#09090b", "text_color": "#f5d0fe"},
         ],
     },
     "legend": {
@@ -99,10 +99,10 @@ WHEEL_TIERS = {
         "badge": "ЛЕГЕНДАРНОЕ",
         "stars": 100,
         "sectors": [
-            {"id": "c350", "label": "350 CoinTag", "emoji": "💎", "type": "coins", "amount": 350, "chance": 55.0, "color": "#ddd6fe", "text_color": "#1e1b4b"},
-            {"id": "c900", "label": "900 CoinTag", "emoji": "👑", "type": "coins", "amount": 900, "chance": 27.0, "color": "#7e22ce", "text_color": "#ffffff"},
-            {"id": "heart", "label": "Сердечко", "emoji": "💖", "type": "gift", "gift_id": "heart", "chance": 13.0, "color": "#4c1d95", "text_color": "#ffffff"},
-            {"id": "ring", "label": "Колечко", "emoji": "💍", "type": "gift", "gift_id": "ring", "chance": 5.0, "color": "#09090b", "text_color": "#fde047"},
+            {"id": "c300", "label": "300 CoinTag", "emoji": "💎", "type": "coins", "amount": 300, "chance": 66.0, "color": "#ddd6fe", "text_color": "#1e1b4b"},
+            {"id": "c750", "label": "750 CoinTag", "emoji": "👑", "type": "coins", "amount": 750, "chance": 24.0, "color": "#7e22ce", "text_color": "#ffffff"},
+            {"id": "heart", "label": "Сердечко", "emoji": "💖", "type": "gift", "gift_id": "heart", "chance": 7.5, "color": "#4c1d95", "text_color": "#ffffff"},
+            {"id": "ring", "label": "Колечко", "emoji": "💍", "type": "gift", "gift_id": "ring", "chance": 2.5, "color": "#09090b", "text_color": "#fde047"},
         ],
     },
 }
@@ -118,10 +118,10 @@ CASE_TIERS = {
         "badge": "COMMON",
         "stars": 15,
         "drops": [
-            {"id": "c30", "label": "30 CoinTag", "emoji": "🪙", "type": "coins", "amount": 30, "chance": 68.0},
-            {"id": "c65", "label": "65 CoinTag", "emoji": "🪙", "type": "coins", "amount": 65, "chance": 24.0},
-            {"id": "bear", "label": "Мишка", "emoji": "🧸", "type": "gift", "gift_id": "bear", "chance": 7.5},
-            {"id": "c500", "label": "500 CoinTag", "emoji": "💎", "type": "coins", "amount": 500, "chance": 0.5},
+            {"id": "c25", "label": "25 CoinTag", "emoji": "🪙", "type": "coins", "amount": 25, "chance": 74.0},
+            {"id": "c55", "label": "55 CoinTag", "emoji": "🪙", "type": "coins", "amount": 55, "chance": 21.0},
+            {"id": "bear", "label": "Мишка", "emoji": "🧸", "type": "gift", "gift_id": "bear", "chance": 4.7},
+            {"id": "c400", "label": "400 CoinTag", "emoji": "💎", "type": "coins", "amount": 400, "chance": 0.3},
         ],
     },
     "rare": {
@@ -131,10 +131,10 @@ CASE_TIERS = {
         "badge": "RARE",
         "stars": 45,
         "drops": [
-            {"id": "c110", "label": "110 CoinTag", "emoji": "🪙", "type": "coins", "amount": 110, "chance": 56.0},
-            {"id": "c240", "label": "240 CoinTag", "emoji": "💎", "type": "coins", "amount": 240, "chance": 26.0},
-            {"id": "bear", "label": "Мишка", "emoji": "🧸", "type": "gift", "gift_id": "bear", "chance": 13.0},
-            {"id": "heart", "label": "Сердечко", "emoji": "💖", "type": "gift", "gift_id": "heart", "chance": 5.0},
+            {"id": "c100", "label": "100 CoinTag", "emoji": "🪙", "type": "coins", "amount": 100, "chance": 68.0},
+            {"id": "c220", "label": "220 CoinTag", "emoji": "💎", "type": "coins", "amount": 220, "chance": 23.0},
+            {"id": "bear", "label": "Мишка", "emoji": "🧸", "type": "gift", "gift_id": "bear", "chance": 6.5},
+            {"id": "heart", "label": "Сердечко", "emoji": "💖", "type": "gift", "gift_id": "heart", "chance": 2.5},
         ],
     },
     "mythic": {
@@ -144,10 +144,10 @@ CASE_TIERS = {
         "badge": "MYTHIC",
         "stars": 120,
         "drops": [
-            {"id": "c350", "label": "350 CoinTag", "emoji": "💎", "type": "coins", "amount": 350, "chance": 50.0},
-            {"id": "c750", "label": "750 CoinTag", "emoji": "👑", "type": "coins", "amount": 750, "chance": 27.0},
-            {"id": "heart", "label": "Сердечко", "emoji": "💖", "type": "gift", "gift_id": "heart", "chance": 17.0},
-            {"id": "ring", "label": "Колечко", "emoji": "💍", "type": "gift", "gift_id": "ring", "chance": 6.0},
+            {"id": "c300", "label": "300 CoinTag", "emoji": "💎", "type": "coins", "amount": 300, "chance": 64.0},
+            {"id": "c650", "label": "650 CoinTag", "emoji": "👑", "type": "coins", "amount": 650, "chance": 24.0},
+            {"id": "heart", "label": "Сердечко", "emoji": "💖", "type": "gift", "gift_id": "heart", "chance": 9.0},
+            {"id": "ring", "label": "Колечко", "emoji": "💍", "type": "gift", "gift_id": "ring", "chance": 3.0},
         ],
     },
     "royal": {
@@ -157,10 +157,10 @@ CASE_TIERS = {
         "badge": "ROYAL",
         "stars": 250,
         "drops": [
-            {"id": "c800", "label": "800 CoinTag", "emoji": "👑", "type": "coins", "amount": 800, "chance": 45.0},
-            {"id": "heart", "label": "Сердечко", "emoji": "💖", "type": "gift", "gift_id": "heart", "chance": 33.0},
-            {"id": "ring", "label": "Колечко", "emoji": "💍", "type": "gift", "gift_id": "ring", "chance": 18.0},
-            {"id": "c3000", "label": "3000 CoinTag", "emoji": "🔥", "type": "coins", "amount": 3000, "chance": 4.0},
+            {"id": "c700", "label": "700 CoinTag", "emoji": "👑", "type": "coins", "amount": 700, "chance": 60.0},
+            {"id": "heart", "label": "Сердечко", "emoji": "💖", "type": "gift", "gift_id": "heart", "chance": 24.0},
+            {"id": "ring", "label": "Колечко", "emoji": "💍", "type": "gift", "gift_id": "ring", "chance": 13.0},
+            {"id": "c2500", "label": "2500 CoinTag", "emoji": "🔥", "type": "coins", "amount": 2500, "chance": 3.0},
         ],
     },
 }
@@ -188,7 +188,7 @@ promo_autodel_tasks: dict[tuple[int, int], asyncio.Task] = {}
 
 live_drops_feed: list[dict] = [
     {"user": "Alex***", "item": "🧸 Мишка", "source": "Неоновое колесо", "ts": int(time.time()) - 180},
-    {"user": "Dima***", "item": "250 CoinTag", "source": "Редкий кейс", "ts": int(time.time()) - 95},
+    {"user": "Dima***", "item": "200 CoinTag", "source": "Редкий кейс", "ts": int(time.time()) - 95},
     {"user": "Kira***", "item": "💖 Сердечко", "source": "Мифический кейс", "ts": int(time.time()) - 30},
 ]
 
@@ -258,12 +258,15 @@ def push_live_drop(user_label: str, item_label: str, source_label: str):
 
 
 def pick_weighted(entries: list[dict]) -> dict:
-    total = sum(float(x.get("chance", 0)) for x in entries)
-    r = random.uniform(0, total)
-    acc = 0.0
-    for item in entries:
-        acc += float(item.get("chance", 0))
-        if r <= acc:
+    weights = [max(0, int(round(float(x.get("chance", 0)) * 1_000_000))) for x in entries]
+    total = sum(weights)
+    if total <= 0:
+        return entries[0]
+    r = random.randrange(total)
+    acc = 0
+    for item, w in zip(entries, weights):
+        acc += w
+        if r < acc:
             return item
     return entries[-1]
 
@@ -686,7 +689,6 @@ async def execute_shop_buy_to_inventory(
     gift_id: str,
     client_nonce: str | None = None,
 ) -> dict:
-    """Покупка подарка в магазине за CoinTag: списывает коины и кладёт подарок в инвентарь."""
     gift = TG_GIFTS.get(gift_id)
     if not gift:
         return {"ok": False, "error": "Неизвестный подарок"}
@@ -766,13 +768,6 @@ async def execute_withdraw_request(
     inv_id: int | None = None,
     client_nonce: str | None = None,
 ) -> dict:
-    """
-    Запрос на вывод подарка:
-    - Доступен только при активном PREMIUM (или админу).
-    - Если передан inv_id — берёт подарок из инвентаря и переводит его в статус 'withdrawn'.
-    - Если inv_id не передан — списывает стоимость подарка из магазина (если хватает коинов).
-    - Создаёт заявку в shop_orders и отправляет уведомление на ADMIN_ID.
-    """
     await ensure_user(user_id, username=username)
     await cleanup_expired_premiums_db()
     user = await get_user(user_id)
@@ -1716,7 +1711,6 @@ async def handle_successful_payment(message: Message, bot: Bot):
 
 
 async def handle_webapp_data(message: Message, bot: Bot):
-    """Резервный канал через tg.sendData."""
     if not message.web_app_data:
         return
     user_id = message.from_user.id
