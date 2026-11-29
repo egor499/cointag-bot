@@ -122,7 +122,11 @@ def format_premium_status(user: dict) -> str:
     return "Базовый"
 
 
-def build_shop_webapp_url(user: dict, bot_username: str = "LarplBot") -> str:
+def build_shop_webapp_url(
+    user: dict,
+    bot_username: str = "LarplBot",
+    close_on_withdraw: bool = True,
+) -> str:
     uid = int(user["user_id"])
     admin_flag = 1 if is_admin(uid) else 0
     has_prem = 1 if is_premium_active(user) else 0
@@ -130,7 +134,8 @@ def build_shop_webapp_url(user: dict, bot_username: str = "LarplBot") -> str:
     cases = ADMIN_INFINITE_COUNT if admin_flag else max(0, int(user.get("case_opens") or 0))
     coins = max(0, int(user.get("coins") or 0))
 
-    sep = "&" if "?" in SHOP_WEBAPP_URL else "?"
+    base_url = SHOP_WEBAPP_URL.split("#", 1)[0].strip()
+    sep = "&" if "?" in base_url else "?"
     params = urlencode(
         {
             "user_id": uid,
@@ -141,6 +146,7 @@ def build_shop_webapp_url(user: dict, bot_username: str = "LarplBot") -> str:
             "spins": spins,
             "cases": cases,
             "bot": bot_username,
+            "close_on_withdraw": 1 if close_on_withdraw else 0,
             "v": int(time.time()),
             "items": json.dumps(
                 [
@@ -157,11 +163,11 @@ def build_shop_webapp_url(user: dict, bot_username: str = "LarplBot") -> str:
             ),
         }
     )
-    return f"{SHOP_WEBAPP_URL}{sep}{params}"
+    return f"{base_url}{sep}{params}"
 
 
 def build_promo_messages(user: dict, bot_username: str) -> list[tuple[str, InlineKeyboardMarkup]]:
-    shop_url = build_shop_webapp_url(user, bot_username)
+    shop_url = build_shop_webapp_url(user, bot_username, close_on_withdraw=True)
     webapp = WebAppInfo(url=shop_url)
 
     return [
@@ -528,8 +534,12 @@ def premium_menu_kb(prefix: str = "buy_prem") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def shop_webapp_kb(user: dict, bot_username: str = "LarplBot") -> InlineKeyboardMarkup:
-    url = build_shop_webapp_url(user, bot_username)
+def shop_webapp_kb(
+    user: dict,
+    bot_username: str = "LarplBot",
+    close_on_withdraw: bool = True,
+) -> InlineKeyboardMarkup:
+    url = build_shop_webapp_url(user, bot_username, close_on_withdraw=close_on_withdraw)
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -639,7 +649,7 @@ async def build_screen_payload(bot: Bot, user_id: int, screen: str) -> tuple[str
         ]
         for item in TG_GIFTS.values():
             lines.append(f"• {item['emoji']} <b>{item['name']}</b> — <b>{item['coins']} CoinTag</b> ({item['stars']} ★)")
-        return "\n".join(lines), shop_webapp_kb(user, bot_info.username or "LarplBot")
+        return "\n".join(lines), shop_webapp_kb(user, bot_info.username or "LarplBot", close_on_withdraw=True)
 
     if screen == "premium":
         text = (
@@ -884,6 +894,7 @@ async def process_gift_order(message: Message, item_key: str, bot: Bot, charge_c
     user = await get_user(user_id)
 
     spent = item["coins"] if charge_coins else 0
+    order_id: int | None = None
 
     if charge_coins:
         if not user or user["coins"] < item["coins"]:
@@ -904,24 +915,29 @@ async def process_gift_order(message: Message, item_key: str, bot: Bot, charge_c
             if cur.rowcount == 0:
                 await message.answer("❌ Недостаточно CoinTag!", reply_markup=main_menu_kb(user_id))
                 return
-            await db.execute(
+            ins = await db.execute(
                 """
                 INSERT INTO shop_orders (user_id, item_key, coins_spent, status, created_at)
                 VALUES (?, ?, ?, 'pending', ?)
                 """,
                 (user_id, item_key, item["coins"], int(time.time())),
             )
+            order_id = ins.lastrowid
             await db.commit()
     else:
         async with aiosqlite.connect(DB_PATH) as db:
-            await db.execute(
+            ins = await db.execute(
                 """
                 INSERT INTO shop_orders (user_id, item_key, coins_spent, status, created_at)
                 VALUES (?, ?, 0, 'pending', ?)
                 """,
                 (user_id, item_key, int(time.time())),
             )
+            order_id = ins.lastrowid
             await db.commit()
+
+    updated_user = await get_user(user_id)
+    rem_coins = updated_user["coins"] if updated_user else 0
 
     await send_screen_with_autodel(
         bot,
@@ -929,21 +945,25 @@ async def process_gift_order(message: Message, item_key: str, bot: Bot, charge_c
         message.chat.id,
         "main",
         f"✅ Заявка на вывод ТГ-подарка <b>{item['emoji']} {item['name']}</b> оформлена!\n"
-        f"Списано: <b>{spent} CoinTag</b>.",
+        f"Списано: <b>{spent} CoinTag</b>.\n"
+        f"Остаток баланса: <b>{rem_coins} CoinTag</b>.",
         main_menu_kb(user_id),
     )
 
+    uname = f"@{message.from_user.username}" if message.from_user.username else "без юзернейма"
+    order_tag = f"#{order_id} " if order_id is not None else ""
     try:
         await bot.send_message(
             ADMIN_ID,
-            f"🛍 Новая заявка на вывод ТГ-подарка:\n"
-            f"Пользователь: <code>{user_id}</code> (@{message.from_user.username or 'без_юзернейма'})\n"
-            f"Подарок: {item['emoji']} {item['name']}\n"
-            f"Списано: <b>{spent} CoinTag</b> ({item['stars']} ★)",
+            f"🛍 <b>Заявка на вывод подарка {order_tag}из Mini App</b>\n\n"
+            f"👤 Пользователь: <code>{user_id}</code> ({uname})\n"
+            f"🎁 Подарок: <b>{item['emoji']} {item['name']}</b> ({item['stars']} ★)\n"
+            f"🪙 Списано: <b>{spent} CoinTag</b>\n"
+            f"💳 Остаток у юзера: <b>{rem_coins} CoinTag</b>",
             parse_mode="HTML",
         )
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[gift_order] notify admin failed: {e}")
 
 
 async def show_profile(target: Message | CallbackQuery):
@@ -1333,7 +1353,15 @@ async def handle_successful_payment(message: Message, bot: Bot):
         spins_cnt = "∞" if is_admin(user_id) else str(int(user.get("fortune_spins") or 1))
         kb = InlineKeyboardMarkup(
             inline_keyboard=[
-                [make_btn("🎰 Открыть Mini App", style="success", web_app=WebAppInfo(url=build_shop_webapp_url(user, bot_info.username or "LarplBot")))]
+                [
+                    make_btn(
+                        "🎰 Открыть Mini App",
+                        style="success",
+                        web_app=WebAppInfo(
+                            url=build_shop_webapp_url(user, bot_info.username or "LarplBot", close_on_withdraw=False)
+                        ),
+                    )
+                ]
             ]
         )
         await message.answer(
@@ -1350,7 +1378,15 @@ async def handle_successful_payment(message: Message, bot: Bot):
         cases_cnt = "∞" if is_admin(user_id) else str(int(user.get("case_opens") or 1))
         kb = InlineKeyboardMarkup(
             inline_keyboard=[
-                [make_btn("📦 Открыть Mini App", style="success", web_app=WebAppInfo(url=build_shop_webapp_url(user, bot_info.username or "LarplBot")))]
+                [
+                    make_btn(
+                        "📦 Открыть Mini App",
+                        style="success",
+                        web_app=WebAppInfo(
+                            url=build_shop_webapp_url(user, bot_info.username or "LarplBot", close_on_withdraw=False)
+                        ),
+                    )
+                ]
             ]
         )
         await message.answer(
