@@ -31,7 +31,7 @@ DB_PATH = os.environ.get("DB_PATH", "bot.db")
 CHANNEL_USERNAME = os.environ.get("CHANNEL_USERNAME", "@LarpLiveChan")
 
 SHOP_WEBAPP_URL = os.environ.get("SHOP_WEBAPP_URL", "https://egor499.github.io/cointag-shop/")
-APP_BUILD_REV = os.environ.get("APP_BUILD_REV", "2026_11_28_v4")
+APP_BUILD_REV = os.environ.get("APP_BUILD_REV", "2026_11_29_v5")
 
 COINS_PER_STAR = 25
 
@@ -433,7 +433,6 @@ async def ensure_user(
     full_name: str | None = None,
     referrer_id: int | None = None,
 ) -> bool:
-    """Возвращает True, если пользователь зарегистрирован впервые."""
     init_spins = ADMIN_INFINITE_COUNT if is_admin(user_id) else 0
     init_cases = ADMIN_INFINITE_COUNT if is_admin(user_id) else 0
     async with aiosqlite.connect(DB_PATH) as db:
@@ -1048,6 +1047,20 @@ async def init_all_user_promo_timers(bot: Bot):
             restart_user_promo_timer(bot, uid, send_immediately=False)
 
 
+def arm_autodel_for_message(bot: Bot, user_id: int, chat_id: int, message_id: int, screen: str):
+    old_task = autodel_tasks.pop(user_id, None)
+    if old_task and not old_task.done():
+        old_task.cancel()
+    active_screen_cache[user_id] = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "screen": screen,
+    }
+    autodel_tasks[user_id] = asyncio.create_task(
+        _autodel_worker(bot, user_id, chat_id, message_id, screen)
+    )
+
+
 async def send_screen_with_autodel(
     bot: Bot,
     user_id: int,
@@ -1056,7 +1069,13 @@ async def send_screen_with_autodel(
     text: str,
     kb: InlineKeyboardMarkup,
 ) -> Message:
+    prev = active_screen_cache.get(user_id)
     clear_user_cache_and_timer(user_id, cancel_task=True)
+    if prev and prev.get("message_id"):
+        try:
+            await bot.delete_message(chat_id=prev.get("chat_id") or chat_id, message_id=prev["message_id"])
+        except Exception:
+            pass
 
     msg = await bot.send_message(
         chat_id=chat_id,
@@ -1065,37 +1084,31 @@ async def send_screen_with_autodel(
         parse_mode="HTML",
     )
     await track_message(user_id, msg.message_id)
-    active_screen_cache[user_id] = {
-        "chat_id": msg.chat.id,
-        "message_id": msg.message_id,
-        "screen": screen,
-    }
-    autodel_tasks[user_id] = asyncio.create_task(
-        _autodel_worker(bot, user_id, msg.chat.id, msg.message_id, screen)
-    )
+    arm_autodel_for_message(bot, user_id, msg.chat.id, msg.message_id, screen)
     return msg
 
 
 async def replace_screen_on_callback(callback: CallbackQuery, screen: str, text: str, kb: InlineKeyboardMarkup):
     user_id = callback.from_user.id
     chat_id = callback.message.chat.id
-    old_msg_id = callback.message.message_id
+    msg_id = callback.message.message_id
+
+    try:
+        await callback.message.edit_text(text=text, reply_markup=kb, parse_mode="HTML")
+        arm_autodel_for_message(callback.bot, user_id, chat_id, msg_id, screen)
+        await callback.answer()
+        return
+    except Exception:
+        pass
 
     clear_user_cache_and_timer(user_id, cancel_task=True)
     try:
-        await bot_msg_delete_safe(callback.bot, chat_id, old_msg_id)
+        await callback.message.delete()
     except Exception:
         pass
 
     await send_screen_with_autodel(callback.bot, user_id, chat_id, screen, text, kb)
     await callback.answer()
-
-
-async def bot_msg_delete_safe(bot: Bot, chat_id: int, message_id: int):
-    try:
-        await bot.delete_message(chat_id=chat_id, message_id=message_id)
-    except Exception as e:
-        print(f"[autodel] instant delete failed chat={chat_id} msg={message_id}: {e}")
 
 
 async def push_update_to_all(bot: Bot) -> tuple[int, int]:
@@ -1176,32 +1189,12 @@ async def run_global_reset_for_all(bot: Bot, admin_chat_id: int) -> tuple[int, i
         await sync_user_menu_button(bot, u, bot_username, cache_rev=new_rev)
 
         try:
-            welcome_msg = await bot.send_message(
-                chat_id=uid,
-                text=(
-                    "🔄 <b>Кэш Mini App и меню очищен!</b>\n"
-                    "Выполнен <b>/start</b> — актуальная версия загружена."
-                ),
-                reply_markup=ReplyKeyboardRemove(),
-                parse_mode="HTML",
-            )
-            await track_message(uid, welcome_msg.message_id)
-
-            if int(u.get("welcome_spin_claimed") or 0) == 0 or is_admin(uid):
-                spin_offer = await bot.send_message(
-                    chat_id=uid,
-                    text="🎡 <b>ВАМ ДОСТУПНА 1 КРУТКА</b>",
-                    reply_markup=welcome_spin_offer_kb(),
-                    parse_mode="HTML",
-                )
-                await track_message(uid, spin_offer.message_id)
-
             await send_screen_with_autodel(
                 bot,
                 uid,
                 uid,
                 "main",
-                "Добро пожаловать! Выбирай нужный раздел кнопками ниже:",
+                "🔄 <b>Кэш Mini App и меню обновлён!</b>\nВыбирай нужный раздел кнопками ниже:",
                 main_menu_kb(u, bot_username, uid, cache_rev=new_rev),
             )
             refreshed_users += 1
@@ -1450,7 +1443,7 @@ async def handle_start(message: Message, command: CommandObject, bot: Bot):
                 )
                 return
 
-    if is_first_visit or is_admin(user_id):
+    if is_first_visit:
         m_offer = await message.answer(
             "🎡 <b>ВАМ ДОСТУПНА 1 КРУТКА</b>",
             reply_markup=welcome_spin_offer_kb(),
@@ -1467,7 +1460,7 @@ async def handle_start(message: Message, command: CommandObject, bot: Bot):
         main_menu_kb(user, bot_username, user_id, cache_rev=cache_rev),
     )
 
-    restart_user_promo_timer(bot, user_id, send_immediately=True)
+    restart_user_promo_timer(bot, user_id, send_immediately=False)
 
 
 async def handle_welcome_spin_callbacks(callback: CallbackQuery, bot: Bot):
@@ -1618,7 +1611,7 @@ async def handle_admin_callbacks(callback: CallbackQuery, bot: Bot):
     if sub == "reset":
         await callback.answer("Запускаю ресет...", show_alert=False)
         await callback.message.edit_text(
-            "🔄 <b>Выполняю ресет...</b>\nОчищаю кэш Mini App и главное меню, удаляю сообщения и обновляю пользователей.",
+            "🔄 <b>Выполняю ресет...</b>\nОчищаю кэш Mini App и главное меню.",
             parse_mode="HTML",
         )
         total_u, del_cnt, refreshed_cnt, new_rev = await run_global_reset_for_all(bot, callback.message.chat.id)
@@ -1627,7 +1620,7 @@ async def handle_admin_callbacks(callback: CallbackQuery, bot: Bot):
             f"• Новая ревизия кэша Mini App / меню: <code>{new_rev}</code>\n"
             f"• Пользователей в базе: <b>{total_u}</b>\n"
             f"• Удалено сообщений: <b>{del_cnt}</b>\n"
-            f"• Обновлено / отправлен /start: <b>{refreshed_cnt}</b>\n"
+            f"• Обновлено пользователей: <b>{refreshed_cnt}</b>\n"
             f"• Балансы, статы, премиум и промокоды: <b>не затронуты</b>",
             reply_markup=admin_panel_kb(),
             parse_mode="HTML",
