@@ -3,14 +3,13 @@ import json
 import time
 import random
 import asyncio
-import secrets
 import aiosqlite
 from urllib.parse import urlencode
 from datetime import datetime, timezone
 
 from aiohttp import web
 from aiogram import Bot, Dispatcher, F
-from aiogram.filters import CommandStart, CommandObject, Command
+from aiogram.filters import CommandStart, CommandObject
 from aiogram.types import (
     Message,
     CallbackQuery,
@@ -350,31 +349,12 @@ async def init_db():
             """
         )
 
-        # Миграция старых колонок, если база уже существовала
         cur = await db.execute("PRAGMA table_info(users)")
         cols = {row[1] for row in await cur.fetchall()}
         if "streak_days" not in cols:
             await db.execute("ALTER TABLE users ADD COLUMN streak_days INTEGER DEFAULT 0")
         if "total_opened" not in cols:
             await db.execute("ALTER TABLE users ADD COLUMN total_opened INTEGER DEFAULT 0")
-        if "fortune_spins" in cols:
-            await db.execute(
-                """
-                INSERT INTO user_tickets (user_id, kind, tier_id, qty)
-                SELECT user_id, 'wheel', 'basic', COALESCE(fortune_spins, 0)
-                FROM users WHERE COALESCE(fortune_spins, 0) > 0
-                ON CONFLICT(user_id, kind, tier_id) DO NOTHING
-                """
-            )
-        if "case_opens" in cols:
-            await db.execute(
-                """
-                INSERT INTO user_tickets (user_id, kind, tier_id, qty)
-                SELECT user_id, 'case', 'common', COALESCE(case_opens, 0)
-                FROM users WHERE COALESCE(case_opens, 0) > 0
-                ON CONFLICT(user_id, kind, tier_id) DO NOTHING
-                """
-            )
         await db.commit()
 
 
@@ -714,24 +694,16 @@ async def notify_admin_withdraw(
             ]
         ]
     )
+    msg_text = (
+        f"🛍 <b>Заявка на вывод подарка #{order_id}</b>\n"
+        f"👤 Пользователь: <code>{user_id}</code> ({uname_str})\n"
+        f"🎁 Подарок: <b>{gift['emoji']} {gift['name']}</b> ({gift['stars']} ★)\n"
+        f"📦 Источник: <b>{source_note}</b>\n"
+        f"🪙 Списано: <b>{spent_coins} CoinTag</b>\n"
+        f"💳 Остаток баланса: <b>{rem_coins} CoinTag</b>"
+    )
     try:
-        await bot.send_message(
-            ADMIN_ID,
-            f"🛍 <b>Заявка на вывод подарка #{order_id}</b>
-
-"
-            f"👤 Пользователь: <code>{user_id}</code> ({uname_str})
-"
-            f"🎁 Подарок: <b>{gift['emoji']} {gift['name']}</b> ({gift['stars']} ★)
-"
-            f"📦 Источник: <b>{source_note}</b>
-"
-            f"🪙 Списано: <b>{spent_coins} CoinTag</b>
-"
-            f"💳 Остаток баланса: <b>{rem_coins} CoinTag</b>",
-            reply_markup=kb,
-            parse_mode="HTML",
-        )
+        await bot.send_message(ADMIN_ID, msg_text, reply_markup=kb, parse_mode="HTML")
     except Exception as e:
         print(f"[admin_notify] failed: {e}")
 
@@ -806,24 +778,14 @@ async def execute_withdraw_request(
     )
 
     try:
-        await send_screen_with_autodel(
-            bot,
-            user_id,
-            user_id,
-            "main",
-            f"✅ <b>Заявка #{order_id} на вывод подарка создана!</b>
-
-"
-            f"🎁 Подарок: <b>{gift['emoji']} {gift['name']}</b>
-"
-            f"🪙 Списано: <b>{spent_coins} CoinTag</b>
-"
-            f"💳 Остаток: <b>{rem_coins} CoinTag</b>
-
-"
-            "Ожидайте отправки подарка администратором.",
-            main_menu_kb(user_id),
+        user_msg = (
+            f"✅ <b>Заявка #{order_id} на вывод подарка создана!</b>\n"
+            f"🎁 Подарок: <b>{gift['emoji']} {gift['name']}</b>\n"
+            f"🪙 Списано: <b>{spent_coins} CoinTag</b>\n"
+            f"💳 Остаток: <b>{rem_coins} CoinTag</b>\n"
+            f"Ожидайте отправки подарка администратором."
         )
+        await send_screen_with_autodel(bot, user_id, user_id, "main", user_msg, main_menu_kb(user_id))
     except Exception:
         pass
 
@@ -934,16 +896,8 @@ def build_promo_messages(user: dict, tickets: dict, bot_username: str) -> list[t
     webapp = WebAppInfo(url=shop_url)
     return [
         (
-            "🎁 <b>Выбирай, какой подарок хочешь 👇</b>
-
-"
-            "<blockquote>"
-            "🧸 Мишка
-"
-            "💖 Сердечко
-"
-            "💍 Колечко"
-            "</blockquote>",
+            "🎁 <b>Выбирай, какой подарок хочешь 👇</b>\n\n"
+            "<blockquote>🧸 Мишка\n💖 Сердечко\n💍 Колечко</blockquote>",
             InlineKeyboardMarkup(inline_keyboard=[[make_btn("💎 Открыть Mini App", style="primary", web_app=webapp)]]),
         ),
         (
@@ -1069,21 +1023,13 @@ async def build_screen_payload(bot: Bot, user_id: int, screen: str) -> tuple[str
 
     if screen == "profile":
         text = (
-            "👤 <b>Твой профиль</b>
-
-"
-            f"🆔 ID: <code>{user['user_id']}</code>
-"
-            f"🏅 Статус: <b>{format_premium_status(user)}</b>
-"
-            f"🪙 Баланс: <b>{user['coins']} CoinTag</b>
-"
-            f"🎡 Круток колёс: <b>{total_wheels}</b>
-"
-            f"🧳 Кейсов в запасе: <b>{total_cases}</b>
-"
-            f"🔥 Стрик бонусов: <b>{user.get('streak_days') or 0} дн.</b>
-"
+            "👤 <b>Твой профиль</b>\n\n"
+            f"🆔 ID: <code>{user['user_id']}</code>\n"
+            f"🏅 Статус: <b>{format_premium_status(user)}</b>\n"
+            f"🪙 Баланс: <b>{user['coins']} CoinTag</b>\n"
+            f"🎡 Круток колёс: <b>{total_wheels}</b>\n"
+            f"🧳 Кейсов в запасе: <b>{total_cases}</b>\n"
+            f"🔥 Стрик бонусов: <b>{user.get('streak_days') or 0} дн.</b>\n"
             f"👥 Приглашено друзей: <b>{user['referrals_count']}</b>"
         )
         return text, back_menu_kb()
@@ -1092,16 +1038,10 @@ async def build_screen_payload(bot: Bot, user_id: int, screen: str) -> tuple[str
         bot_info = await bot.get_me()
         ref_link = f"https://t.me/{bot_info.username}?start={user_id}"
         text = (
-            "👥 <b>Реферальная система</b>
-
-"
-            f"За каждого нового друга ты получаешь <b>+{REF_BONUS_COINS} CoinTag</b> (с PREMIUM — x2).
-"
-            f"Приглашено друзей: <b>{user['referrals_count']}</b>
-
-"
-            f"Твоя ссылка:
-<code>{ref_link}</code>"
+            "👥 <b>Реферальная система</b>\n\n"
+            f"За каждого нового друга ты получаешь <b>+{REF_BONUS_COINS} CoinTag</b> (с PREMIUM — x2).\n"
+            f"Приглашено друзей: <b>{user['referrals_count']}</b>\n"
+            f"Твоя ссылка:\n<code>{ref_link}</code>"
         )
         return text, back_menu_kb()
 
@@ -1110,31 +1050,21 @@ async def build_screen_payload(bot: Bot, user_id: int, screen: str) -> tuple[str
         lines = [
             "🛒 <b>Магазин и Рулетка CoinTag</b>",
             f"Твой баланс: <b>{user['coins']} CoinTag</b>",
-            f"Курс вывода: <b>1 ★ = {COINS_PER_STAR} CoinTag</b>
-",
+            f"Курс вывода: <b>1 ★ = {COINS_PER_STAR} CoinTag</b>\n",
             "Доступные подарки:",
         ]
         for item in TG_GIFTS.values():
             lines.append(f"• {item['emoji']} <b>{item['name']}</b> — <b>{item['coins']} CoinTag</b> ({item['stars']} ★)")
-        return "
-".join(lines), shop_webapp_kb(user, tickets, bot_info.username or "LarplBot")
+        return "\n".join(lines), shop_webapp_kb(user, tickets, bot_info.username or "LarplBot")
 
     if screen == "premium":
         text = (
-            "👑 <b>Премиум-статус</b>
-"
-            f"Текущий статус: <b>{format_premium_status(user)}</b>
-
-"
-            "Преимущества PREMIUM:
-"
-            "• Вывод подарков из магазина за CoinTag
-"
-            "• x2 награда за приглашённых друзей
-"
-            "• +50% к ежедневному бонусу и доступ в VIP-раздел
-
-"
+            "👑 <b>Премиум-статус</b>\n"
+            f"Текущий статус: <b>{format_premium_status(user)}</b>\n\n"
+            "Преимущества PREMIUM:\n"
+            "• Вывод подарков из магазина за CoinTag\n"
+            "• x2 награда за приглашённых друзей\n"
+            "• +50% к ежедневному бонусу и доступ в VIP-раздел\n\n"
             "Выбери тариф:"
         )
         return text, premium_menu_kb("buy_prem")
@@ -1143,20 +1073,15 @@ async def build_screen_payload(bot: Bot, user_id: int, screen: str) -> tuple[str
         if not is_premium_active(user):
             return "Добро пожаловать! Выбирай нужный раздел кнопками ниже:", main_menu_kb(user_id)
         text = (
-            "⚡ <b>VIP-раздел</b>
-
-"
+            "⚡ <b>VIP-раздел</b>\n\n"
             "Добро пожаловать в VIP! У тебя активирован повышенный бонус и мгновенный вывод подарков в Mini App."
         )
         return text, back_menu_kb()
 
     if screen == "gift":
         text = (
-            "🎁 <b>Раздел «Подарок другу»</b>
-"
-            f"Твой текущий баланс: <b>{user['coins']} CoinTag</b>
-
-"
+            "🎁 <b>Раздел «Подарок другу»</b>\n"
+            f"Твой текущий баланс: <b>{user['coins']} CoinTag</b>\n\n"
             "Что хочешь подарить пользователю из контактов?"
         )
         return text, gift_type_kb()
@@ -1164,9 +1089,7 @@ async def build_screen_payload(bot: Bot, user_id: int, screen: str) -> tuple[str
     if screen == "admin":
         if not is_admin(user_id):
             return "Добро пожаловать! Выбирай нужный раздел кнопками ниже:", main_menu_kb(user_id)
-        return "🛠 <b>Админ-панель</b>
-
-Выбери действие:", admin_panel_kb()
+        return "🛠 <b>Админ-панель</b>\n\nВыбери действие:", admin_panel_kb()
 
     return "Добро пожаловать! Выбирай нужный раздел кнопками ниже:", main_menu_kb(user_id)
 
@@ -1318,7 +1241,6 @@ async def handle_start(message: Message, command: CommandObject, bot: Bot):
     await ensure_user(user_id, message.from_user.username, message.from_user.full_name, referrer_id=ref_id)
     await cleanup_expired_premiums_db()
 
-    # Покупка колеса фортуны: buy_wheel_<tier_id>
     if args.startswith("buy_wheel_") and not is_admin(user_id):
         tier_id = args.replace("buy_wheel_", "", 1)
         tier = WHEEL_TIERS.get(tier_id)
@@ -1332,7 +1254,6 @@ async def handle_start(message: Message, command: CommandObject, bot: Bot):
             )
             return
 
-    # Покупка кейса: buy_case_<tier_id>
     if args.startswith("buy_case_") and not is_admin(user_id):
         tier_id = args.replace("buy_case_", "", 1)
         tier = CASE_TIERS.get(tier_id)
@@ -1346,7 +1267,6 @@ async def handle_start(message: Message, command: CommandObject, bot: Bot):
             )
             return
 
-    # Подарок другу по ссылке
     if args.startswith("gift_"):
         parts = args.split("_")
         if len(parts) >= 4 and parts[1] == "coins" and parts[2].isdigit() and parts[3].isdigit():
@@ -1460,9 +1380,7 @@ async def handle_order_callbacks(callback: CallbackQuery, bot: Bot):
     gift = TG_GIFTS.get(item_key, {"emoji": "🎁", "name": item_key})
     status_label = "✅ ВЫПОЛНЕНО" if decision == "done" else "❌ ОТКЛОНЕНО (средства/подарок возвращены)"
     await callback.message.edit_text(
-        f"{callback.message.html_text}
-
-<b>Статус:</b> {status_label}",
+        f"{callback.message.html_text}\n\n<b>Статус:</b> {status_label}",
         parse_mode="HTML",
     )
     await callback.answer("Статус заявки обновлён!")
@@ -1497,13 +1415,9 @@ async def handle_admin_callbacks(callback: CallbackQuery, bot: Bot):
             u_cnt, t_coins = await (await db.execute("SELECT COUNT(*), COALESCE(SUM(coins), 0) FROM users")).fetchone()
             (p_orders,) = await (await db.execute("SELECT COUNT(*) FROM shop_orders WHERE status = 'pending'")).fetchone()
         text = (
-            "📊 <b>Статистика бота</b>
-
-"
-            f"👥 Пользователей: <b>{u_cnt}</b>
-"
-            f"🪙 Всего CoinTag в обороте: <b>{t_coins}</b>
-"
+            "📊 <b>Статистика бота</b>\n\n"
+            f"👥 Пользователей: <b>{u_cnt}</b>\n"
+            f"🪙 Всего CoinTag в обороте: <b>{t_coins}</b>\n"
             f"🛍 Заявок на вывод в ожидании: <b>{p_orders}</b>"
         )
         await callback.message.edit_text(text, reply_markup=admin_panel_kb(), parse_mode="HTML")
@@ -1522,8 +1436,7 @@ async def handle_admin_callbacks(callback: CallbackQuery, bot: Bot):
                     target_id,
                     target_id,
                     "main",
-                    "🔄 <b>CoinTag Mini App обновлён!</b>
-Добавлены новые колёса фортуны, кейсы разных редкостей и инвентарь подарков 🎰",
+                    "🔄 <b>CoinTag Mini App обновлён!</b>\nДобавлены новые колёса фортуны, кейсы разных редкостей и инвентарь подарков 🎰",
                     main_menu_kb(target_id),
                 )
                 sent += 1
@@ -1536,9 +1449,7 @@ async def handle_admin_callbacks(callback: CallbackQuery, bot: Bot):
     if sub == "coins":
         pending_admin_action[uid] = "coins"
         await callback.message.edit_text(
-            "🪙 Отправь сообщение в формате:
-<code>USER_ID СУММА</code>
-Пример: <code>123456789 500</code>",
+            "🪙 Отправь сообщение в формате:\n<code>USER_ID СУММА</code>\nПример: <code>123456789 500</code>",
             reply_markup=admin_panel_kb(),
             parse_mode="HTML",
         )
@@ -1579,8 +1490,7 @@ async def handle_gift_mode(callback: CallbackQuery):
     pending_gift_state[user_id] = {"mode": mode}
     label = "📇 Выбрать контакт для подарка CoinTag" if mode == "coins" else "📇 Выбрать контакт для подарка Премиум"
     await callback.message.answer(
-        f"Твой баланс: <b>{user['coins']} CoinTag</b>
-Нажми кнопку ниже, чтобы выбрать контакт:",
+        f"Твой баланс: <b>{user['coins']} CoinTag</b>\nНажми кнопку ниже, чтобы выбрать контакт:",
         reply_markup=pick_contact_reply_kb(label),
         parse_mode="HTML",
     )
@@ -1732,7 +1642,6 @@ async def handle_successful_payment(message: Message, bot: Bot):
 
 
 async def handle_webapp_data(message: Message, bot: Bot):
-    """Запасной канал через tg.sendData (если PUBLIC_API_URL не задан)."""
     if not message.web_app_data:
         return
     user_id = message.from_user.id
